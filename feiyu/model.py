@@ -15,12 +15,14 @@ class ChatModel:
         self.api_key = api_key
         self.timeout = timeout
 
-    async def reply(self, settings: Settings, prompt: str, history=()) -> str:
+    async def reply(self, settings: Settings, prompt: str, history=(),
+                    system_prompt: str | None = None) -> str:
         if not settings.model_ready:
             raise ModelError("请先配置模型地址和模型名称")
         messages = list(history)
-        if settings.system_prompt:
-            messages.insert(0, {"role": "system", "content": settings.system_prompt})
+        prompt_text = settings.system_prompt if system_prompt is None else system_prompt
+        if prompt_text:
+            messages.insert(0, {"role": "system", "content": prompt_text})
         messages.append({"role": "user", "content": prompt})
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 

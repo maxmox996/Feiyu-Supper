@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from .config import BOT_NAME, VERSION, WS_PATH, Runtime, Settings
 from .model import ChatModel, ModelError
 from .onebot import MAX_TEXT, OneBot
+from .pet import configure_data_dir
 from .store import Store
 
 
@@ -50,6 +51,7 @@ def create_app(runtime: Runtime | None = None, model_transport=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         runtime.validate()
+        configure_data_dir(runtime.database.parent)
         store = Store(runtime.database)
         store.initialize()
         store.log("system", "info", "肥鱼 Super 服务已启动")

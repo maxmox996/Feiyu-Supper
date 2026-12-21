@@ -10,6 +10,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from .config import Settings
 from .model import ChatModel, ModelError
+from .pet.service import prepare_turn, finalize_turn
 from .store import Store
 
 
@@ -294,15 +295,24 @@ class OneBot:
             await connection.send_text(message, f"请将消息缩短到 {MAX_TEXT} 字以内后重试。")
             return
         history = self.store.history(message.session_key, settings.history_turns)
-        try:
-            reply = await self.model.reply(settings, message.text, history)
-        except ModelError as exc:
-            self.store.log("model", "error", str(exc))
-            await connection.send_text(message, "暂时无法生成回复，请稍后重试。")
-            return
+        turn = prepare_turn(message.text, message.sender_id, message.session_key)
+        reply = turn.get("local_reply")
+        if reply is None:
+            try:
+                reply = await self.model.reply(
+                    settings, message.text, history,
+                    system_prompt=turn["system_prompt"],
+                )
+            except ModelError as exc:
+                self.store.log("model", "error", str(exc))
+                fallback = "暂时无法生成回复，请稍后重试。"
+                await connection.send_text(message, fallback)
+                finalize_turn(turn, fallback)
+                return
         if len(reply) > MAX_TEXT:
             suffix = "\n…（回复过长，已截断）"
             reply = reply[:MAX_TEXT - len(suffix)] + suffix
         await connection.send_text(message, reply)
+        finalize_turn(turn, reply)
         self.store.remember(message.session_key, message.text, reply, settings.history_turns)
         self.store.log("onebot", "info", "已发送群聊回复" if message.group_id else "已发送私聊回复")

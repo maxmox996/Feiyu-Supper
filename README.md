@@ -66,3 +66,26 @@ python3.12 -m venv .venv
 ```
 
 集成测试模拟 NapCat WebSocket 和 OpenAI 兼容请求，无需 QQ 账号或付费模型。真实部署时，按顺序发送 `/ping`、连续两条私聊消息，以及启用群里带和不带 `@` 的消息。
+
+## 宠物内核（deepseek-pet 适配）
+
+本仓库同时集成了原 `deepseek-pet` 技能包的角色内核（`feiyu/pet/`）：
+
+- 每次 QQ 私聊/群聊回复前，自动构建「身份 + 性格 + 记忆 + 关系 + 情绪 + 成长」
+  的 system prompt，并叠加当前心情语气；回复后更新短期记忆、关系与好感度/心情。
+- 训练语料命中时直接本地回复（不调用模型）；未命中时使用控制台配置的
+  OpenAI 兼容模型地址、模型名和 `FEIYU_MODEL_API_KEY` 调用模型。
+- 短期记忆按 QQ 会话隔离（私聊按好友，群聊按群）。
+- 状态文件默认保存在 SQLite 所在目录（默认 `data/`）：
+  `pet_state.json`、`brain_state.json`、`password.json`，均被 `.gitignore` 忽略。
+- 原有技能 CLI 仍可用（在仓库根目录执行）：
+
+```sh
+python -m feiyu.pet.pet status
+python -m feiyu.pet.pet reply "你好"
+python -m feiyu.pet.brain context "你好" --max-tokens 600
+python -m feiyu.pet.weather 上海
+```
+
+- 隐私密码、日记、训练等能力通过 `feiyu.pet.pet` 的子命令使用；QQ 对话路径
+  不会主动联网查询天气，只复用当天已记录的天气类别。
