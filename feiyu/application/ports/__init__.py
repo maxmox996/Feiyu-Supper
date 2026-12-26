@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 from ...core.message import IncomingMessage
+from ...core.pet import PetState
 from ...core.settings import Settings
 
 
@@ -12,7 +13,12 @@ class StorePort(Protocol):
 
     def history(self, session_key: str, limit: int) -> list[dict[str, str]]: ...
 
-    def remember(self, session_key: str, question: str, reply: str, limit: int) -> None: ...
+    def pet_state(self, session_key: str, sender_id: str) -> PetState: ...
+
+    def remember(
+        self, session_key: str, question: str, reply: str, limit: int,
+        *, pet: tuple[str, PetState] | None = None,
+    ) -> None: ...
 
     def reset(self, session_key: str) -> None: ...
 

@@ -10,6 +10,7 @@ class Settings(BaseModel):
         default="你是肥鱼 Super。请用清晰、自然的中文回答问题。",
         max_length=5000,
     )
+    pet_enabled: bool = False
     private_enabled: bool = True
     group_ids: list[str] = Field(default_factory=list, max_length=100)
     history_turns: int = Field(default=8, ge=1, le=20)
