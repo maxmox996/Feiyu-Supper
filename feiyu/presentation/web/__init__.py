@@ -1,0 +1,1 @@
+"""Browser-facing HTTP adapter."""
