@@ -3,10 +3,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 
-from .config import Settings
+from ...application.ports import StorePort
+from ...core.settings import Settings
 
 
-class Store:
+class SQLiteStore(StorePort):
     def __init__(self, path: Path):
         self.path = path
 

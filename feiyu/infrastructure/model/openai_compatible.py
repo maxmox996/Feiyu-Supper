@@ -1,21 +1,25 @@
 import asyncio
+from collections.abc import Sequence
 
 import httpx
 
-from .config import Settings
+from ...application.errors import ModelError
+from ...application.ports import ChatModelPort
+from ...core.settings import Settings
 
 
-class ModelError(Exception):
-    """A provider error safe to show in the console."""
-
-
-class ChatModel:
+class OpenAICompatibleChatModel(ChatModelPort):
     def __init__(self, client: httpx.AsyncClient, api_key: str, timeout: float):
         self.client = client
         self.api_key = api_key
         self.timeout = timeout
 
-    async def reply(self, settings: Settings, prompt: str, history=()) -> str:
+    async def reply(
+        self,
+        settings: Settings,
+        prompt: str,
+        history: Sequence[dict[str, str]] = (),
+    ) -> str:
         if not settings.model_ready:
             raise ModelError("请先配置模型地址和模型名称")
         messages = list(history)

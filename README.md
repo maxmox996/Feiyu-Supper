@@ -59,6 +59,22 @@ python3.12 -m venv .venv
 - 最近的对话轮数可配置为 1–20。私聊按好友隔离，群聊按群隔离，同一群的成员共用上下文。私聊可用 `/reset` 清理上下文，群聊由群主或管理员 `@机器人 /reset` 清理。
 - 「运行日志」显示 OneBot 连接、发送失败和模型错误。日志不记录聊天原文或密钥。用于多轮对话的消息保存在 SQLite 数据库中。
 
+## 架构
+
+项目按核心业务、应用用例、接入适配和基础设施分层，仍由一个 FastAPI 进程组装运行。
+
+- feiyu/core：消息、设置和业务规则
+- feiyu/application/ports：应用层定义的抽象接口
+- feiyu/application/use_cases：QQ 消息处理、控制台和模型试聊用例
+- feiyu/presentation/onebot：OneBot WebSocket 接入适配
+- feiyu/presentation/web：HTTP 路由和管理台静态资源
+- feiyu/infrastructure/model：OpenAI 兼容模型调用实现
+- feiyu/infrastructure/sqlite：SQLite 存储实现
+- feiyu/config.py：环境变量和进程运行参数
+- feiyu/main.py：创建并组装各层
+
+OneBot 适配器将外部事件解析成业务消息，再调用应用用例。应用层通过 ReplyPort 请求发送回复；OneBot 连接实现这个接口并处理发送回执。SQLite、模型客户端也分别实现应用层定义的存储和模型接口。这样应用用例不需要直接依赖 OneBot 协议、SQLite 或 HTTP 客户端。
+
 ## 验证
 
 ```sh
