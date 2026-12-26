@@ -1,3 +1,4 @@
+from asyncio import to_thread
 from dataclasses import dataclass
 
 from ...core.message import IncomingMessage, MAX_MESSAGE_LENGTH
@@ -48,6 +49,15 @@ class MessageService:
             return
 
         history = self.store.history(message.session_key, settings.history_turns)
+        pet = None
+        if settings.pet_enabled:
+            state = await to_thread(self.store.pet_state, message.session_key, message.sender_id)
+            updated, tone = state.react(message.text)
+            pet = (message.sender_id, updated)
+            hint = "在符合既有人设和指令的前提下，" + tone
+            settings = settings.model_copy(update={
+                "system_prompt": "\n".join(filter(None, (settings.system_prompt, hint))),
+            })
         try:
             reply = await self.model.reply(settings, message.text, history)
         except ModelError as exc:
@@ -59,5 +69,8 @@ class MessageService:
             suffix = "\n…（回复过长，已截断）"
             reply = reply[:MAX_MESSAGE_LENGTH - len(suffix)] + suffix
         await reply_port.send_text(message, reply)
-        self.store.remember(message.session_key, message.text, reply, settings.history_turns)
+        await to_thread(
+            self.store.remember, message.session_key, message.text, reply,
+            settings.history_turns, pet=pet,
+        )
         self.store.log("onebot", "info", "已发送群聊回复" if message.group_id else "已发送私聊回复")

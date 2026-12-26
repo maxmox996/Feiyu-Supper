@@ -4,6 +4,7 @@ from pathlib import Path
 import sqlite3
 
 from ...application.ports import StorePort
+from ...core.pet import PetState
 from ...core.settings import Settings
 
 
@@ -32,6 +33,13 @@ class SQLiteStore(StorePort):
                     reply TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_key, id);
+                CREATE TABLE IF NOT EXISTS pet_states (
+                    session_key TEXT NOT NULL,
+                    sender_id TEXT NOT NULL,
+                    mood INTEGER NOT NULL CHECK (mood BETWEEN 0 AND 100),
+                    affinity INTEGER NOT NULL CHECK (affinity BETWEEN 0 AND 10),
+                    PRIMARY KEY (session_key, sender_id)
+                );
                 CREATE TABLE IF NOT EXISTS activity (
                     id INTEGER PRIMARY KEY,
                     at TEXT NOT NULL,
@@ -69,7 +77,18 @@ class SQLiteStore(StorePort):
             ))
         return messages
 
-    def remember(self, session_key: str, question: str, reply: str, limit: int):
+    def pet_state(self, session_key: str, sender_id: str) -> PetState:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT mood, affinity FROM pet_states WHERE session_key = ? AND sender_id = ?",
+                (session_key, sender_id),
+            ).fetchone()
+        return PetState(**row) if row else PetState()
+
+    def remember(
+        self, session_key: str, question: str, reply: str, limit: int,
+        *, pet: tuple[str, PetState] | None = None,
+    ):
         with self.connect() as db:
             db.execute(
                 "INSERT INTO turns (session_key, question, reply) VALUES (?, ?, ?)",
@@ -83,9 +102,19 @@ class SQLiteStore(StorePort):
                 (session_key, session_key, limit),
             )
 
+            if pet is not None:
+                sender_id, state = pet
+                db.execute(
+                    """INSERT INTO pet_states (session_key, sender_id, mood, affinity)
+                       VALUES (?, ?, ?, ?) ON CONFLICT (session_key, sender_id)
+                       DO UPDATE SET mood = excluded.mood, affinity = excluded.affinity""",
+                    (session_key, sender_id, state.mood, state.affinity),
+                )
+
     def reset(self, session_key: str):
         with self.connect() as db:
             db.execute("DELETE FROM turns WHERE session_key = ?", (session_key,))
+            db.execute("DELETE FROM pet_states WHERE session_key = ?", (session_key,))
 
     def log(self, source: str, level: str, detail: str):
         at = datetime.now(timezone.utc).isoformat(timespec="seconds")

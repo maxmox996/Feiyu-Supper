@@ -106,6 +106,7 @@ function renderSettings(settings) {
   element("system-prompt").value = settings.system_prompt;
   element("groups").value = settings.group_ids.join(", ");
   element("history-turns").value = settings.history_turns;
+  element("pet-enabled").checked = settings.pet_enabled;
   element("private-enabled").checked = settings.private_enabled;
   savedSettings = settings;
 }
@@ -229,6 +230,7 @@ element("settings-form").addEventListener("submit", async (event) => {
     system_prompt: element("system-prompt").value,
     group_ids: [...new Set(groups)],
     history_turns: element("history-turns").valueAsNumber,
+    pet_enabled: element("pet-enabled").checked,
     private_enabled: element("private-enabled").checked,
   };
   try {
