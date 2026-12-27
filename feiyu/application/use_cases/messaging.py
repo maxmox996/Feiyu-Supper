@@ -1,9 +1,12 @@
+from asyncio import to_thread
 from dataclasses import dataclass
 
 from ...core.message import IncomingMessage, MAX_MESSAGE_LENGTH
 from ...core.policies import accepts_message
 from ...core.settings import Settings
+from ...sdk import MessageEvent
 from ..errors import ModelError
+from ..runtime import AgentRunner, LimitReached
 from ..ports import ChatModelPort, ReplyPort, StorePort
 
 
@@ -16,7 +19,13 @@ class PreparedMessage:
 class MessageService:
     def __init__(self, store: StorePort, model: ChatModelPort):
         self.store = store
-        self.model = model
+        self.jobs = None
+        self.plugins = None
+        self.runner = AgentRunner(model, store.log, store=store)
+
+    async def control(self, message: IncomingMessage, reply_port: ReplyPort) -> None:
+        response = self.jobs.command(message) if self.jobs else None
+        await reply_port.send_text(message, response or self.runner.control(message))
 
     def prepare(self, message: IncomingMessage) -> PreparedMessage | None:
         settings = self.store.load_settings()
@@ -47,17 +56,45 @@ class MessageService:
             )
             return
 
+        if self.plugins:
+            event = await self.plugins.emit("message", MessageEvent(message))
+            if event.blocked:
+                if event.response:
+                    await reply_port.send_text(message, event.response[:MAX_MESSAGE_LENGTH])
+                return
+            before = await self.plugins.emit("agent.before_run", MessageEvent(message))
+            if before.instruction:
+                settings = settings.model_copy(update={
+                    "system_prompt": settings.system_prompt + "\n" + before.instruction
+                })
         history = self.store.history(message.session_key, settings.history_turns)
+        pet = None
+        if settings.pet_enabled:
+            state = await to_thread(self.store.pet_state, message.session_key, message.sender_id)
+            updated, tone = state.react(message.text)
+            pet = (message.sender_id, updated)
+            hint = "在符合既有人设和指令的前提下，" + tone
+            settings = settings.model_copy(update={
+                "system_prompt": "\n".join(filter(None, (settings.system_prompt, hint))),
+            })
         try:
-            reply = await self.model.reply(settings, message.text, history)
+            reply = await self.runner.run(message, settings, history, reply_port)
+            if reply is None:
+                return
         except ModelError as exc:
             self.store.log("model", "error", str(exc))
-            await reply_port.send_text(message, "暂时无法生成回复，请稍后重试。")
+            detail = f"{exc}，本次任务已停止。" if isinstance(exc, LimitReached) else "暂时无法生成回复，请稍后重试。"
+            await reply_port.send_text(message, detail)
             return
 
         if len(reply) > MAX_MESSAGE_LENGTH:
             suffix = "\n…（回复过长，已截断）"
             reply = reply[:MAX_MESSAGE_LENGTH - len(suffix)] + suffix
         await reply_port.send_text(message, reply)
-        self.store.remember(message.session_key, message.text, reply, settings.history_turns)
+        if self.plugins:
+            await self.plugins.emit("reply.after_send", MessageEvent(message, response=reply))
+        await to_thread(
+            self.store.remember, message.session_key, message.text, reply,
+            settings.history_turns, pet=pet,
+        )
         self.store.log("onebot", "info", "已发送群聊回复" if message.group_id else "已发送私聊回复")

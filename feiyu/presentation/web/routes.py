@@ -102,6 +102,54 @@ def register_routes(app: FastAPI, runtime: Runtime):
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/plugins", dependencies=[Depends(require_admin)])
+    async def plugins():
+        return app.state.plugins.listing()
+
+    @app.post("/api/plugins/scan", dependencies=[Depends(require_admin), Depends(mutation_header)])
+    async def scan_plugins():
+        await app.state.plugins.scan()
+        return app.state.plugins.listing()
+
+    @app.post("/api/plugins/{key}/{action}", dependencies=[Depends(require_admin), Depends(mutation_header)])
+    async def change_plugin(key: str, action: str):
+        try:
+            await app.state.plugins.change(key, action)
+        except KeyError:
+            raise HTTPException(404, "未找到插件")
+        except ValueError:
+            raise HTTPException(400, "插件状态或操作无效")
+        return app.state.plugins.listing()
+
+    @app.get("/api/jobs", dependencies=[Depends(require_admin)])
+    def jobs(request: Request):
+        rows = request.app.state.jobs.public()
+        return JSONResponse({"jobs": rows}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/jobs/{job_id}/{action}", dependencies=[Depends(require_admin), Depends(mutation_header)])
+    async def job_action(job_id: str, action: str, request: Request):
+        if not request.app.state.jobs.action(job_id, action):
+            raise HTTPException(409, "任务不存在或当前状态不允许该操作")
+        return {"ok": True}
+
+    @app.get("/api/runs", dependencies=[Depends(require_admin)])
+    async def list_runs(request: Request):
+        data = await request.app.state.run_monitor.overview()
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/runs/{run_id}", dependencies=[Depends(require_admin)])
+    async def run_detail(run_id: str, request: Request):
+        row = await request.app.state.run_monitor.detail(run_id)
+        if row is None:
+            raise HTTPException(404, "找不到任务")
+        return JSONResponse(row, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/runs/{run_id}/cancel", dependencies=[Depends(require_admin), Depends(mutation_header)])
+    async def cancel_run(run_id: str, request: Request):
+        if not request.app.state.run_monitor.cancel(run_id):
+            raise HTTPException(409, "任务已结束或不在运行中")
+        return {"ok": True}
+
     @app.put("/api/settings", dependencies=[Depends(require_admin), Depends(mutation_header)])
     async def update_settings(body: Settings, request: Request):
         return request.app.state.console_service.save_settings(body)

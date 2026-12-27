@@ -51,7 +51,7 @@ class MVPTests(unittest.TestCase):
         body = json.loads(request.content)
         self.requests.append(body)
         prompt = body["messages"][-1]["content"]
-        if prompt == "模型超时":
+        if prompt in ("模型超时", "谢谢，模型超时"):
             raise httpx.ReadTimeout("internal info", request=request)
         reply = f"收到：{prompt}"
         return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
@@ -96,6 +96,34 @@ class MVPTests(unittest.TestCase):
             "retcode": 1200 if failed else 0,
             "data": {"message_id": 888},
         })
+
+    def test_pet_opt_in_delivery_and_reset(self):
+        with self.client() as client:
+            self.configure(client)
+            settings = client.get("/api/overview").json()["settings"]
+            self.assertFalse(settings["pet_enabled"])
+            settings.update(pet_enabled=True, system_prompt="原始人设")
+            self.assertTrue(client.put("/api/settings", json=settings, headers=WRITE).json()["pet_enabled"])
+            with client.websocket_connect(WS_PATH, headers=ONEBOT_HEADERS) as socket:
+                self.send_and_ack(socket, event(1, "谢谢"), expected="收到：谢谢", failed=True)
+                self.send_and_ack(socket, event(2, "谢谢"), expected="收到：谢谢")
+                self.send_and_ack(socket, event(3, "谢谢"), expected="收到：谢谢")
+                prompt = self.requests[-1]["messages"][0]["content"]
+                self.assertTrue(prompt.startswith("原始人设\n"))
+                self.assertIn("轻快", prompt)
+                self.assertNotIn("朋友", prompt)
+                self.send_and_ack(socket, event(4, "谢谢"), expected="收到：谢谢")
+                self.assertIn("朋友", self.requests[-1]["messages"][0]["content"])
+                self.send_and_ack(socket, event(5, "/reset"), expected="已清理当前对话。")
+                self.send_and_ack(socket, event(6, "谢谢，模型超时"), expected="暂时无法生成回复，请稍后重试。")
+                self.send_and_ack(socket, event(7, "你好"), expected="收到：你好")
+                messages = self.requests[-1]["messages"]
+                self.assertEqual(len(messages), 2)
+                self.assertIn("自然温和", messages[0]["content"])
+                for i in (8, 9):
+                    self.send_and_ack(socket, event(i, "谢谢"), expected="收到：谢谢")
+                self.assertNotIn("朋友", self.requests[-1]["messages"][0]["content"])
+            self.assertEqual(client.get("/api/overview").json()["settings"]["system_prompt"], "原始人设")
 
     def wait_overview(self, client, predicate):
         deadline = time.monotonic() + 2

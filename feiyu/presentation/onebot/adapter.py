@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from ...application.jobs import COMMANDS, split_command
 from ...application.ports import ConnectionStatusPort, ReplyPort, StorePort
 from ...application.use_cases.messaging import MessageService, PreparedMessage
 from ...core.message import IncomingMessage
@@ -14,6 +15,8 @@ from .protocol import account_id, parse_message
 
 
 MAX_QUEUED = 32
+MAX_CONTROLS = 8
+CONTROL_COMMANDS = frozenset({"/stop", "/cancel", "/status"})
 
 
 class ActionError(Exception):
@@ -131,6 +134,7 @@ class OneBotAdapter(ConnectionStatusPort):
         connection = OneBotConnection(socket, account_id(socket.headers.get("x-self-id")), self.timeout)
         self.connection = connection
         tasks: set[asyncio.Task] = set()
+        control_tasks: set[asyncio.Task] = set()
         accepted = False
         try:
             await socket.accept()
@@ -167,6 +171,14 @@ class OneBotAdapter(ConnectionStatusPort):
                 prepared = self.messages.prepare(message)
                 if prepared is None:
                     continue
+                command, _ = split_command(message.text)
+                if message.text in CONTROL_COMMANDS or command in COMMANDS or command == "/cancel":
+                    if len(control_tasks) >= MAX_CONTROLS or self.is_duplicate(message):
+                        continue
+                    task = asyncio.create_task(self.handle_control(connection, message))
+                    control_tasks.add(task)
+                    task.add_done_callback(control_tasks.discard)
+                    continue
                 if len(tasks) >= MAX_QUEUED:
                     self.store.log("onebot", "warning", "处理队列已满，跳过一条消息")
                     continue
@@ -189,7 +201,7 @@ class OneBotAdapter(ConnectionStatusPort):
             pass
         finally:
             connection.closed = True
-            pending = tuple(tasks)
+            pending = tuple(tasks | control_tasks)
             for task in pending:
                 task.cancel()
             try:
@@ -215,3 +227,12 @@ class OneBotAdapter(ConnectionStatusPort):
             self.store.log("onebot", "error", str(exc))
         except Exception:
             self.store.log("system", "error", "处理 QQ 消息失败，请检查服务和数据目录")
+
+    async def handle_control(self, connection: OneBotConnection, message: IncomingMessage):
+        try:
+            await self.messages.control(message, connection)
+        except ActionError as exc:
+            connection.last_delivery = {"ok": False, "detail": str(exc), "at": time.time()}
+            self.store.log("onebot", "error", str(exc))
+        except Exception:
+            self.store.log("system", "error", "处理 QQ 控制命令失败，请检查服务和数据目录")
