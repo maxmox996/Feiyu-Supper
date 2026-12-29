@@ -26,7 +26,9 @@
       <a class="nav-item" href="#overview" aria-current="location"><span class="nav-icon overview-icon" aria-hidden="true"></span>运行总览</a>
       <a class="nav-item" href="#access"><span class="nav-icon link-icon" aria-hidden="true"></span>QQ 接入</a>
       <a class="nav-item" href="#configuration"><span class="nav-icon settings-icon" aria-hidden="true"></span>模型与消息</a>
+      <a class="nav-item" href="#plugins"><span class="nav-icon" aria-hidden="true">◇</span>插件管理</a>
       <a class="nav-item" href="#activity"><span class="nav-icon logs-icon" aria-hidden="true"></span>运行日志</a>
+      <a class="nav-item" href="#runs"><span class="nav-icon tasks-icon" aria-hidden="true"></span>任务管理</a>
       <span class="version" id="version" hidden></span>
     </nav>
 
@@ -60,6 +62,46 @@
         <p class="feedback" id="sync-feedback" role="status" hidden></p>
       </section>
 
+      <section id="runs" class="runs-section" aria-labelledby="runs-title">
+        <div class="page-heading">
+          <div>
+            <h1 id="runs-title">任务管理</h1>
+            <p class="muted">查看任务进度、工具调用和运行结果。状态每 4 秒自动更新。</p>
+          </div>
+          <button class="button" type="button" id="refresh-runs">刷新任务</button>
+        </div>
+        <div class="run-stats" aria-label="任务统计">
+          <article class="run-stat"><span class="muted">列表任务数</span><strong id="run-stat-total">—</strong></article>
+          <article class="run-stat"><span class="muted">进行中</span><strong id="run-stat-active">—</strong></article>
+          <article class="run-stat"><span class="muted">列表 Token</span><strong id="run-stat-tokens">—</strong></article>
+          <article class="run-stat"><span class="muted">已结束任务平均耗时</span><strong id="run-stat-duration">—</strong></article>
+        </div>
+        <section class="panel background-jobs-panel" aria-labelledby="background-jobs-title">
+          <div class="panel-heading">
+            <div><h2 id="background-jobs-title">后台任务</h2><span class="muted" id="background-jobs-count">正在读取…</span></div>
+            <button class="button" type="button" id="refresh-background-jobs">刷新后台任务</button>
+          </div>
+          <p class="jobs-instructions muted">在 QQ 中发送 <code>/bg 内容</code> 创建后台任务，或发送 <code>/after 秒数 内容</code> 延时执行。等待确认的任务请在 QQ 中回复确认。</p>
+          <div class="background-job-list" id="background-job-list" aria-live="polite"></div>
+          <p class="empty-jobs muted" id="empty-background-jobs">正在读取后台任务…</p>
+          <p class="feedback" id="background-jobs-feedback" role="status" hidden></p>
+        </section>
+        <div class="runs-layout">
+          <section class="panel runs-list-panel" aria-labelledby="run-list-title">
+            <div class="panel-heading"><h2 id="run-list-title">任务列表</h2><span class="muted" id="run-list-count">正在读取…</span></div>
+            <div class="run-list" id="run-list" aria-live="polite"></div>
+            <p class="empty-runs muted" id="empty-runs">正在读取任务…</p>
+          </section>
+          <section class="panel run-detail-panel" id="run-detail-panel" aria-labelledby="run-detail-title" hidden>
+            <div class="panel-heading">
+              <h2 id="run-detail-title">任务详情</h2>
+              <button class="button cancel-button" id="cancel-run" type="button" hidden>取消任务</button>
+            </div>
+            <div id="run-detail-content"></div>
+          </section>
+        </div>
+        <p class="feedback" id="runs-feedback" role="status" hidden></p>
+      </section>
       <section id="access" class="access" aria-labelledby="access-title">
         <div class="section-heading">
           <div><h2 id="access-title">QQ 接入</h2><p class="muted">在 NapCat 网络配置中新建 WebSocket 客户端，填写地址和同一枚 OneBot Token。</p></div>
@@ -102,6 +144,7 @@
                 <input id="history-turns" type="number" min="1" max="20" required>
               </div>
             </div>
+            <label class="switch-label"><input id="pet-enabled" type="checkbox">启用宠物语气（按会话和成员记录心情、好感度）</label>
             <div class="form-footer">
               <label class="switch-label"><input id="private-enabled" type="checkbox">启用私聊</label>
               <button type="submit" class="button primary">保存配置</button>
@@ -134,6 +177,16 @@
           </form>
         </section>
       </div>
+
+      <section id="plugins" class="panel activity-panel" aria-labelledby="plugin-title">
+        <div class="panel-heading">
+          <h2 id="plugin-title">插件管理</h2>
+          <button class="button" type="button" id="scan-plugins">重新扫描</button>
+        </div>
+        <p class="muted">仅启用可信的本地插件。插件与机器人拥有相同的系统权限。重载会中断运行中的插件任务。</p>
+        <div id="plugin-list"></div>
+        <p class="feedback" id="plugin-feedback" role="status" hidden></p>
+      </section>
 
       <section id="activity" class="panel activity-panel" aria-labelledby="activity-title">
         <div class="panel-heading">

@@ -34,6 +34,22 @@ function feedback(id, message = "", error = false) {
 
 function showLogin(focus = false) {
   authEpoch += 1;
+  element("plugin-list").replaceChildren();
+  feedback("plugin-feedback");
+  selectedRunId = null;
+  runsSnapshot = [];
+  backgroundJobsSnapshot = [];
+  backgroundJobActions.clear();
+  element("background-job-list").replaceChildren();
+  element("background-jobs-count").textContent = "—";
+  element("empty-background-jobs").hidden = false;
+  element("empty-background-jobs").textContent = "登录后读取后台任务。";
+  feedback("background-jobs-feedback");
+  element("run-list").replaceChildren();
+  element("run-detail-content").replaceChildren();
+  element("run-detail-panel").hidden = true;
+  renderRunStats();
+  feedback("runs-feedback");
   clearInterval(polling);
   polling = null;
   snapshot = null;
@@ -106,6 +122,7 @@ function renderSettings(settings) {
   element("system-prompt").value = settings.system_prompt;
   element("groups").value = settings.group_ids.join(", ");
   element("history-turns").value = settings.history_turns;
+  element("pet-enabled").checked = settings.pet_enabled;
   element("private-enabled").checked = settings.private_enabled;
   savedSettings = settings;
 }
@@ -150,7 +167,9 @@ async function refresh({ authenticate = false } = {}) {
     renderStatus(snapshot);
     renderLogs();
     feedback("sync-feedback");
+    if (!polling) loadPlugins();
     showDashboard();
+    refreshRuns();
   } catch (error) {
     if (epoch !== authEpoch) return;
     if (error.status === 401) {
@@ -202,6 +221,8 @@ element("logout").addEventListener("click", async () => {
 });
 
 element("refresh").addEventListener("click", () => refresh());
+element("refresh-runs").addEventListener("click", refreshRuns);
+element("refresh-background-jobs").addEventListener("click", refreshBackgroundJobs);
 element("activity-filter").addEventListener("change", renderLogs);
 element("copy-url").addEventListener("click", async () => {
   if (!snapshot) return;
@@ -229,6 +250,7 @@ element("settings-form").addEventListener("submit", async (event) => {
     system_prompt: element("system-prompt").value,
     group_ids: [...new Set(groups)],
     history_turns: element("history-turns").valueAsNumber,
+    pet_enabled: element("pet-enabled").checked,
     private_enabled: element("private-enabled").checked,
   };
   try {
@@ -271,6 +293,385 @@ element("trial-form").addEventListener("submit", async (event) => {
   }
 });
 
+const runStatuses = {
+  denied: "无权限或工具不存在", invalid_arguments: "参数无效", pending: "排队中", running: "运行中", completed: "已完成", failed: "失败",
+  cancelled: "已取消", timed_out: "已超时", limit_reached: "达到上限", interrupted: "已中断",
+};
+let runsRefreshing = false;
+let runsSnapshot = [];
+let selectedRunId = null;
+let cancellingRun = false;
+let backgroundJobsRefreshing = false;
+let backgroundJobsSnapshot = [];
+const backgroundJobActions = new Set();
+
+function runStatus(status) {
+  return runStatuses[status] || status || "未知";
+}
+
+function formatDuration(milliseconds) {
+  const value = Number(milliseconds);
+  if (!Number.isFinite(value) || value < 0) return "—";
+  if (value < 1000) return Math.round(value) + " 毫秒";
+  return (value / 1000).toFixed(value < 10000 ? 1 : 0) + " 秒";
+}
+
+function formatNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toLocaleString("zh-CN") : "—";
+}
+
+function formatRunStarted(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return "开始时间未知";
+  return new Date(value * 1000).toLocaleString("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+}
+
+function makeText(tag, className, value) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.textContent = value === undefined || value === null || value === "" ? "—" : String(value);
+  return node;
+}
+
+function runCanCancel(run) {
+  return run.status === "pending" || run.status === "running";
+}
+
+function renderRunStats(stats = {}) {
+  element("run-stat-total").textContent = formatNumber(stats.total);
+  element("run-stat-active").textContent = formatNumber(stats.active);
+  element("run-stat-tokens").textContent = (runsSnapshot.some((r) => r.estimated) ? "≈ " : "") + formatNumber(stats.tokens);
+  element("run-stat-duration").textContent = formatDuration(stats.avg_duration_ms);
+}
+
+function renderRunList() {
+  const list = element("run-list");
+  const runs = [...runsSnapshot].sort((a, b) => Number(b.started_at || 0) - Number(a.started_at || 0));
+  const rows = runs.map((run) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "run-row";
+    button.dataset.state = run.status || "";
+    button.setAttribute("aria-pressed", String(run.run_id === selectedRunId));
+    if (run.run_id === selectedRunId) button.classList.add("selected");
+    button.addEventListener("click", () => {
+      element("run-detail-panel").hidden = true;
+      selectedRunId = run.run_id;
+      renderRunList();
+      loadRunDetail(run.run_id);
+    });
+    const main = document.createElement("span");
+    main.className = "run-row-main";
+    main.append(
+      makeText("strong", "run-row-id", run.run_id),
+      makeText("span", "run-row-owner", run.owner ? "发起人：" + run.owner : "未知发起人"),
+    );
+    const state = makeText("span", "status-pill", runStatus(run.status));
+    state.dataset.state = run.status || "";
+    const meta = document.createElement("span");
+    meta.className = "run-row-meta";
+    meta.append(
+      makeText("span", "", run.phase ? "阶段 " + run.phase : "等待阶段"),
+      makeText("span", "", formatNumber(run.calls) + " 次调用"),
+      makeText("span", "", formatDuration(run.duration_ms)),
+    );
+    button.append(main, state, meta, makeText("time", "run-row-time", formatRunStarted(run.started_at)));
+    return button;
+  });
+  list.replaceChildren(...rows);
+  element("empty-runs").hidden = Boolean(rows.length);
+  element("empty-runs").textContent = "暂无任务。";
+  element("run-list-count").textContent = runs.length + " 项";
+}
+
+function addRunField(parent, label, value) {
+  const item = document.createElement("div");
+  item.className = "run-field";
+  item.append(makeText("span", "run-field-label", label), makeText("strong", "run-field-value", value));
+  parent.append(item);
+}
+
+function renderRunDetail(run) {
+  const panel = element("run-detail-panel");
+  const content = element("run-detail-content");
+  panel.hidden = false;
+  const cancel = element("cancel-run");
+  cancel.hidden = !runCanCancel(run);
+  cancel.disabled = cancellingRun;
+  cancel.textContent = cancellingRun ? "正在取消…" : "取消任务";
+  cancel.onclick = () => cancelRun(run.run_id);
+
+  const heading = document.createElement("div");
+  heading.className = "run-detail-summary";
+  const status = makeText("span", "status-pill", runStatus(run.status));
+  status.dataset.state = run.status || "";
+  heading.append(makeText("strong", "run-detail-id", run.run_id), status);
+  content.replaceChildren(heading);
+
+  const fields = document.createElement("div");
+  fields.className = "run-fields";
+  addRunField(fields, "发起人", run.owner);
+  addRunField(fields, "会话", run.session_key);
+  addRunField(fields, "阶段", run.phase);
+  addRunField(fields, "步骤", run.step);
+  addRunField(fields, "工具调用", run.calls);
+  addRunField(fields, "重试", run.retries);
+  addRunField(fields, "Token", formatNumber(run.tokens));
+  addRunField(fields, "用量来源", run.estimated ? "含估算" : run.tokens ? "模型服务" : "暂无用量");
+  addRunField(fields, "开始时间", formatRunStarted(run.started_at));
+  addRunField(fields, "运行时长", formatDuration(run.duration_ms));
+  content.append(fields);
+
+  const events = Array.isArray(run.events) ? run.events : [];
+  content.append(makeText("h3", "trace-title", "执行轨迹 · " + events.length + " 条"));
+  if (!events.length) {
+    content.append(makeText("p", "empty-trace muted", "暂无执行轨迹。"));
+    return;
+  }
+  const trace = document.createElement("ol");
+  trace.className = "trace-list";
+  for (const event of events) {
+    const item = document.createElement("li");
+    item.className = "trace-item";
+    const top = document.createElement("div");
+    top.className = "trace-top";
+    const phaseStep = event.step ? event.phase + " · 第 " + event.step + " 轮" : event.phase;
+    top.append(
+      makeText("strong", "trace-phase", phaseStep || "执行步骤"),
+      makeText("span", "trace-time muted", formatDuration(event.elapsed_ms)),
+    );
+    item.append(top);
+    const details = document.createElement("div");
+    details.className = "trace-meta";
+    if (event.tool) details.append(makeText("span", "trace-tool", "工具：" + event.tool));
+    if (event.outcome !== undefined && event.outcome !== null && event.outcome !== "") {
+      details.append(makeText("span", "trace-outcome", "结果：" + runStatus(event.outcome)));
+    }
+    if (event.duration_ms !== undefined && event.duration_ms !== null) {
+      details.append(makeText("span", "trace-duration", "耗时 " + formatDuration(event.duration_ms)));
+    }
+    if (event.tokens !== undefined && event.tokens !== null) {
+      details.append(makeText("span", "trace-tokens", formatNumber(event.tokens) + " Token"));
+    }
+    item.append(details);
+    trace.append(item);
+  }
+  content.append(trace);
+}
+
+async function loadRunDetail(runId) {
+  if (!runId) return;
+  try {
+    const run = await api("/api/runs/" + encodeURIComponent(runId));
+    if (selectedRunId !== runId) return;
+    renderRunDetail(run);
+    feedback("runs-feedback");
+  } catch (error) {
+    if (selectedRunId !== runId) return;
+    feedback("runs-feedback", error.message, true);
+  }
+}
+
+async function refreshRuns() {
+  if (runsRefreshing || element("shell").hidden) return;
+  runsRefreshing = true;
+  const epoch = authEpoch;
+  element("refresh-runs").disabled = true;
+  try {
+    const result = await api("/api/runs");
+    if (epoch !== authEpoch) return;
+    feedback("runs-feedback");
+    runsSnapshot = Array.isArray(result.runs) ? result.runs : [];
+    renderRunStats(result.stats || {});
+    renderRunList();
+    if (selectedRunId && runsSnapshot.some((run) => run.run_id === selectedRunId)) {
+      await loadRunDetail(selectedRunId);
+    } else if (selectedRunId) {
+      selectedRunId = null;
+      element("run-detail-panel").hidden = true;
+    }
+  } catch (error) {
+    if (epoch !== authEpoch) return;
+    feedback("runs-feedback", "任务列表暂时无法读取，请稍后刷新。", true);
+  } finally {
+    runsRefreshing = false;
+    element("refresh-runs").disabled = false;
+    void refreshBackgroundJobs();
+  }
+}
+
+async function cancelRun(runId) {
+  if (cancellingRun) return;
+  cancellingRun = true;
+  element("cancel-run").disabled = true;
+  element("cancel-run").textContent = "正在取消…";
+  feedback("runs-feedback");
+  try {
+    await api("/api/runs/" + encodeURIComponent(runId) + "/cancel", { method: "POST" });
+    feedback("runs-feedback", "已发送取消请求。");
+    await refreshRuns();
+  } catch (error) {
+    feedback("runs-feedback", error.message, true);
+  } finally {
+    cancellingRun = false;
+    element("cancel-run").disabled = false;
+    element("cancel-run").textContent = "取消任务";
+  }
+}
+
+const backgroundJobStatusLabels = {
+  queued: "排队中",
+  running: "运行中",
+  paused: "已暂停",
+  waiting: "等待 QQ 确认",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  uncertain: "结果未确认",
+};
+
+function backgroundJobStatus(status) {
+  return backgroundJobStatusLabels[status] || status || "未知";
+}
+
+function formatJobTime(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return "—";
+  return new Date(value * 1000).toLocaleString("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+}
+
+function backgroundJobActionsFor(job) {
+  const actions = [];
+  if (job.status === "queued") {
+    actions.push(["pause", "暂停"]);
+    actions.push(["cancel", "取消"]);
+    if (Number(job.priority) !== 1) actions.push(["promote", "提至高优先"]);
+  } else if (job.status === "running") {
+    actions.push(["pause", "暂停"]);
+    actions.push(["cancel", "取消"]);
+  } else if (job.status === "paused") {
+    actions.push(["resume", "继续"]);
+    actions.push(["cancel", "取消"]);
+  } else if (job.status === "waiting") {
+    actions.push(["cancel", "取消"]);
+  }
+  return actions;
+}
+
+function renderBackgroundJobs() {
+  const jobs = [...backgroundJobsSnapshot].sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
+  const cards = jobs.map((job) => {
+    const card = document.createElement("article");
+    card.className = "background-job-row";
+    const top = document.createElement("div");
+    top.className = "background-job-top";
+    const heading = document.createElement("div");
+    heading.className = "background-job-heading";
+    const id = makeText("strong", "background-job-id", job.job_id);
+    id.title = job.job_id == null ? "" : String(job.job_id);
+    const status = makeText("span", "status-pill", backgroundJobStatus(job.status));
+    status.dataset.state = job.status || "";
+    heading.append(id, status);
+    const priority = makeText("span", "background-job-priority", Number(job.priority) === 1 ? "高优先" : "普通");
+    priority.dataset.priority = Number(job.priority) === 1 ? "high" : "normal";
+    top.append(heading, priority);
+    card.append(top);
+
+    const meta = document.createElement("div");
+    meta.className = "background-job-meta";
+    meta.append(
+      makeText("span", "", job.owner ? "发起人：" + job.owner : "发起人未知"),
+      makeText("span", "", job.session_key ? "会话：" + job.session_key : "会话未知"),
+      makeText("span", "", job.phase ? "阶段：" + job.phase : "阶段：—"),
+      makeText("span", "", job.step ? "步骤：" + job.step : "步骤：—"),
+      makeText("span", "", "创建：" + formatJobTime(job.created_at)),
+      makeText("span", "", "计划：" + formatJobTime(job.due_at)),
+    );
+    if (job.run_id) meta.append(makeText("span", "", "运行：" + job.run_id));
+    card.append(meta);
+
+    if (job.status === "waiting") {
+      card.append(makeText("p", "background-job-note muted", "此任务需在 QQ 中回复确认后继续。"));
+    }
+    const actionList = backgroundJobActionsFor(job);
+    if (actionList.length) {
+      const actions = document.createElement("div");
+      actions.className = "background-job-actions";
+      for (const [action, label] of actionList) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button background-job-action";
+        button.textContent = backgroundJobActions.has(job.job_id) ? "处理中…" : label;
+        button.disabled = backgroundJobActions.has(job.job_id);
+        button.addEventListener("click", () => actOnBackgroundJob(job.job_id, action));
+        actions.append(button);
+      }
+      card.append(actions);
+    }
+    return card;
+  });
+  element("background-job-list").replaceChildren(...cards);
+  element("empty-background-jobs").hidden = Boolean(cards.length);
+  element("empty-background-jobs").textContent = "暂无后台任务。";
+  element("background-jobs-count").textContent = jobs.length + " 项 · 每 4 秒更新";
+}
+
+async function refreshBackgroundJobs() {
+  if (backgroundJobsRefreshing || element("shell").hidden) return false;
+  backgroundJobsRefreshing = true;
+  const epoch = authEpoch;
+  const button = element("refresh-background-jobs");
+  button.disabled = true;
+  try {
+    const result = await api("/api/jobs");
+    if (epoch !== authEpoch || element("shell").hidden) return false;
+    backgroundJobsSnapshot = Array.isArray(result.jobs) ? result.jobs : [];
+    renderBackgroundJobs();
+    feedback("background-jobs-feedback");
+    return true;
+  } catch (error) {
+    if (epoch !== authEpoch) return false;
+    if (error.status === 401) {
+      showLogin(true);
+      feedback("login-feedback", "登录已过期，请重新登录。");
+    } else {
+      feedback("background-jobs-feedback", "后台任务暂时无法读取，请稍后刷新。", true);
+    }
+    return false;
+  } finally {
+    backgroundJobsRefreshing = false;
+    button.disabled = false;
+  }
+}
+
+async function actOnBackgroundJob(jobId, action) {
+  if (backgroundJobActions.has(jobId) || element("shell").hidden) return;
+  backgroundJobActions.add(jobId);
+  feedback("background-jobs-feedback");
+  renderBackgroundJobs();
+  const epoch = authEpoch;
+  try {
+    await api("/api/jobs/" + encodeURIComponent(jobId) + "/" + encodeURIComponent(action), { method: "POST" });
+    const updated = await refreshBackgroundJobs();
+    if (epoch === authEpoch && updated) feedback("background-jobs-feedback", "后台任务操作已提交。");
+  } catch (error) {
+    if (epoch !== authEpoch) return;
+    if (error.status === 401) {
+      showLogin(true);
+      feedback("login-feedback", "登录已过期，请重新登录。");
+    } else {
+      feedback("background-jobs-feedback", error.message || "后台任务操作失败。", true);
+    }
+  } finally {
+    backgroundJobActions.delete(jobId);
+    if (epoch === authEpoch && !element("shell").hidden) renderBackgroundJobs();
+  }
+}
 function updateNavigation() {
   const destination = location.hash || "#overview";
   document.querySelectorAll(".nav-item").forEach((link) => {
@@ -280,4 +681,48 @@ function updateNavigation() {
 }
 window.addEventListener("hashchange", updateNavigation);
 updateNavigation();
+async function loadPlugins(action = "") {
+  const epoch = authEpoch;
+  const panel = element("plugins");
+  panel.inert = true;
+  try {
+    const items = await api("/api/plugins" + action, {method: action ? "POST" : "GET"});
+    if (epoch !== authEpoch) return;
+    const labels = {active:"运行中", disabled:"已停用", waiting:"等待依赖", failed:"启动失败", invalid:"清单无效"};
+    const list = element("plugin-list");
+    list.replaceChildren();
+    if (!items.length) list.textContent = "未发现插件。请放入 plugins 目录后重新扫描。";
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = "plugin-row";
+      const info = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = item.name + " · " + labels[item.status];
+      const detail = document.createElement("div");
+      detail.className = "muted";
+      detail.textContent = [item.id, item.version, ...item.commands, ...item.tools,
+        ...item.services, item.error].filter(Boolean).join("  /  ");
+      info.append(title, detail);
+      row.append(info);
+      function button(label, op) {
+        const btn = document.createElement("button");
+        btn.className = "button";
+        btn.type = "button";
+        btn.textContent = label;
+        btn.onclick = () => loadPlugins("/" + item.id + "/" + op);
+        row.append(btn);
+      }
+      if (item.enabled) button("重载", "reload");
+      if (item.status !== "invalid") button(item.enabled ? "停用" : "启用", item.enabled ? "disable" : "enable");
+      list.append(row);
+    }
+    feedback("plugin-feedback");
+  } catch (err) {
+    if (epoch === authEpoch) feedback("plugin-feedback", err.message, true);
+  } finally {
+    panel.inert = false;
+  }
+}
+
+element("scan-plugins").onclick = () => loadPlugins("/scan");
 refresh({ authenticate: true });

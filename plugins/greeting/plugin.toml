@@ -1,0 +1,5 @@
+[plugin]
+id = "greeting"
+name = "示例问候"
+version = "1.0.0"
+api_version = 1
